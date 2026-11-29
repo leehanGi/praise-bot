@@ -1,6 +1,7 @@
 import os
 import re
 import logging
+from datetime import datetime, timezone, timedelta
 from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.ext import (
     ApplicationBuilder,
@@ -18,6 +19,9 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO
 )
+
+# 한국 표준시 (KST, UTC+9)
+KST = timezone(timedelta(hours=9))
 
 # 1. 텔레그램 봇 토큰 및 QR 접근 코드
 TOKEN = os.environ.get("BOT_TOKEN")
@@ -56,15 +60,15 @@ VALID_OTHER_TEAMS = {"작곡팀", "건반팀", "운영진"}
 BACK_BTN = "⬅️ 뒤로가기"
 BACK_KEYBOARD = ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True)
 
-# 각 팀 블록의 시작 열 번호 (1=A, 6=F, 11=K, 16=P, 21=U, 26=Z)
-# 블록 구성: [시작열: 팀, +1: 이름, +2: 사진번호, +3: 사진 고른이유], 이후 1열 공백
+# 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE)
+# 블록 구성: [시작열: 신청시간, +1: 팀, +2: 이름, +3: 사진번호, +4: 사진 고른이유], 이후 1열 공백
 TEAM_START_COL = {
-    "주일찬양대": 1,   # A~D열 (E열 공백)
-    "관현악": 6,       # F~I열 (J열 공백)
-    "수정찬": 11,      # K~N열 (O열 공백)
-    "수저찬": 16,      # P~S열 (T열 공백)
-    "찬양단": 21,      # U~X열 (Y열 공백)
-    "기타": 26,        # Z~AC열 (시트 열 Z~AC 이상 확보 필요)
+    "주일찬양대": 1,   # A~E열 (F열 공백)
+    "관현악": 7,       # G~K열 (L열 공백)
+    "수정찬": 13,      # M~Q열 (R열 공백)
+    "수저찬": 19,      # S~W열 (X열 공백)
+    "찬양단": 25,      # Y~AC열 (AD열 공백)
+    "기타": 31,        # AE~AI열 (시트 열 AI 이상 확보 필요)
 }
 
 def col_to_letter(col_num: int) -> str:
@@ -77,33 +81,36 @@ def col_to_letter(col_num: int) -> str:
 
 def append_team_submission(ws, team: str, name: str, photo_list: list, reason: str):
     """
-    해당 팀 블록(4개 열: 팀, 이름, 사진번호, 사진 고른이유)에서 마지막 행을 찾은 뒤,
-    - 첫 행: [팀, 이름, 첫 사진번호, 고른이유] 기록 + 4개 칸 전체 연한 노란색 강조
-    - 이후 사진 행: [팀, 이름, 다음 사진번호, ""] 형태로 세로 추가
+    해당 팀 블록(5개 열: 신청시간, 팀, 이름, 사진번호, 사진 고른이유)에서 마지막 행을 찾은 뒤,
+    - 첫 행: [신청시간, 팀, 이름, 첫 사진번호, 고른이유] 기록 + 5개 칸 전체 연한 노란색 강조
+    - 이후 사진 행: [신청시간, 팀, 이름, 다음 사진번호, ""] 형태로 세로 추가
     """
     start_col = TEAM_START_COL["기타"] if team.startswith("기타") else TEAM_START_COL.get(team)
     if not start_col:
         raise ValueError(f"등록되지 않은 팀입니다: {team}")
 
-    block_cols = [ws.col_values(c) for c in range(start_col, start_col + 4)]
+    block_cols = [ws.col_values(c) for c in range(start_col, start_col + 5)]
     max_len = max((len(col) for col in block_cols), default=1)
     next_row = max(max_len + 1, 2)
+
+    # 신청 시간 포맷: 26/12/01 + 줄바꿈 + 09:35 (24시 형식)
+    submitted_at = datetime.now(KST).strftime("%y/%m/%d\n%H:%M")
 
     first_photo = photo_list[0]
     rest_photos = photo_list[1:]
 
     start_letter = col_to_letter(start_col)
-    end_letter = col_to_letter(start_col + 3)
+    end_letter = col_to_letter(start_col + 4)
     first_row_range = f"{start_letter}{next_row}:{end_letter}{next_row}"
 
-    # 1. 첫 번째 사진 행: 팀, 이름, 첫 사진번호, 고른이유 기록
+    # 1. 첫 번째 사진 행: 신청시간, 팀, 이름, 첫 사진번호, 고른이유 기록
     ws.update(
         range_name=first_row_range,
-        values=[[team, name, first_photo, reason]],
+        values=[[submitted_at, team, name, first_photo, reason]],
         value_input_option="USER_ENTERED"
     )
 
-    # 첫 번째 행 4개 필드(팀, 이름, 사진번호, 고른이유) 전체 노란색 배경 적용
+    # 첫 번째 행 5개 필드(신청시간, 팀, 이름, 사진번호, 고른이유) 전체 노란색 배경 적용
     ws.format(
         first_row_range,
         {
@@ -115,9 +122,9 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
         }
     )
 
-    # 2. 두 번째 사진 번호부터: 팀, 이름은 반복 기록하고 고른이유는 비움
+    # 2. 두 번째 사진 번호부터: 신청시간, 팀, 이름은 반복 기록하고 고른이유는 비움
     if rest_photos:
-        extra_rows = [[team, name, p, ""] for p in rest_photos]
+        extra_rows = [[submitted_at, team, name, p, ""] for p in rest_photos]
         end_row = next_row + len(rest_photos)
         ws.update(
             range_name=f"{start_letter}{next_row + 1}:{end_letter}{end_row}",
