@@ -1,6 +1,7 @@
 import os
 import re
 import logging
+from collections import Counter
 from datetime import datetime, timezone, timedelta
 from telegram import Update, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.ext import (
@@ -133,10 +134,6 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
         )
 
 # 사진 번호 문자열을 분리해 리스트로 반환
-# 지원 예시:
-# - 일반 나열: "1, 2, 3", "1번 2번 3번"
-# - 연속 범위: "1-10", "1~10", "1번부터 10번"
-# - 동일 번호 수량: "100*10", "100x10", "100번 10장", "100 10장", "100(10장)"
 def parse_photo_numbers(raw_text: str):
     text = raw_text.strip()
 
@@ -177,6 +174,21 @@ def parse_photo_numbers(raw_text: str):
             parsed.append(p)
 
     return parsed if parsed else [raw_text.strip()]
+
+def format_photo_summary(photo_list: list) -> str:
+    """
+    완료 안내용 사진 번호 요약 문자열 생성
+    예: [1, 2, 15] -> "1, 2, 15번"
+    예: [100, 100, 100] -> "100번(3장)"
+    """
+    counts = Counter(photo_list)
+    items = []
+    for num, cnt in counts.items():
+        if cnt > 1:
+            items.append(f"{num}번({cnt}장)")
+        else:
+            items.append(f"{num}번")
+    return ", ".join(items)
 
 # --- 단계별 질문 함수 (뒤로가기 시 재사용) ---
 
@@ -311,6 +323,7 @@ async def input_reason(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = user_data.get('name')
     raw_photo_num = user_data.get('photo_num', "")
     photo_list = parse_photo_numbers(raw_photo_num)
+    photo_summary = format_photo_summary(photo_list)
 
     try:
         append_team_submission(sheet, team, name, photo_list, reason)
@@ -324,9 +337,12 @@ async def input_reason(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
 
     await update.message.reply_text(
-        f"🎉 찬양부 사진전 접수가 완벽하게 완료되었습니다! (총 {len(photo_list)}건 반영)\n"
-        "소중한 참여 감사합니다. 🙏",
-        reply_markup=ReplyKeyboardRemove()
+        f"🎉 **찬양부 사진전 접수가 완료되었습니다!**\n\n"
+        f"• **신청 내역:** {photo_summary} *(총 {len(photo_list)}건)*\n\n"
+        f"혹시 신청하신 사진 번호와 다르다면 현장 QR 코드를 다시 스캔해 재접속해 주세요.\n"
+        f"소중한 참여 감사합니다. 🙏",
+        reply_markup=ReplyKeyboardRemove(),
+        parse_mode="Markdown"
     )
 
     return ConversationHandler.END
