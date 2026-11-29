@@ -48,8 +48,8 @@ try:
 except Exception as e:
     print(f"🚨 구글 시트 연동 또는 인증 파일 에러 발생: {e}")
 
-# 대화 단계 정의 (팀 선택 -> 기타 세부팀 -> 이름 -> 사진 번호 -> 이유)
-TEAM, OTHER_TEAM, NAME, PHOTO_NUM, REASON = range(5)
+# 대화 단계 정의 (팀 선택 -> 기타 세부팀 -> 이름 -> 사진 번호 -> 이유 -> 최종 확인)
+TEAM, OTHER_TEAM, NAME, PHOTO_NUM, REASON, CONFIRM = range(6)
 
 # 선택 가능한 팀 목록 및 '기타' 세부 팀 목록
 TEAM_CHOICES = [["주일찬양대", "관현악"], ["수정찬", "수저찬"], ["찬양단", "기타"]]
@@ -57,6 +57,16 @@ VALID_TEAMS = {team for row in TEAM_CHOICES for team in row}
 
 OTHER_TEAM_CHOICES = [["작곡팀", "건반팀"], ["운영진", "⬅️ 뒤로가기"]]
 VALID_OTHER_TEAMS = {"작곡팀", "건반팀", "운영진"}
+
+CONFIRM_BTN_OK = "✅ 신청 완료하기"
+CONFIRM_BTN_PHOTO = "✏️ 사진 번호 수정"
+CONFIRM_BTN_REASON = "✏️ 고른 이유 수정"
+CONFIRM_BTN_CANCEL = "❌ 취소하기"
+CONFIRM_CHOICES = [
+    [CONFIRM_BTN_OK],
+    [CONFIRM_BTN_PHOTO, CONFIRM_BTN_REASON],
+    [CONFIRM_BTN_CANCEL],
+]
 
 BACK_BTN = "⬅️ 뒤로가기"
 BACK_KEYBOARD = ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True)
@@ -177,7 +187,7 @@ def parse_photo_numbers(raw_text: str):
 
 def format_photo_summary(photo_list: list) -> str:
     """
-    완료 안내용 사진 번호 요약 문자열 생성
+    완료/확인 안내용 사진 번호 요약 문자열 생성
     예: [1, 2, 15] -> "1, 2, 15번"
     예: [100, 100, 100] -> "100번(3장)"
     """
@@ -190,7 +200,7 @@ def format_photo_summary(photo_list: list) -> str:
             items.append(f"{num}번")
     return ", ".join(items)
 
-# --- 단계별 질문 함수 (뒤로가기 시 재사용) ---
+# --- 단계별 질문 함수 (뒤로가기 / 수정 시 재사용) ---
 
 async def ask_team(update: Update):
     reply_markup = ReplyKeyboardMarkup(TEAM_CHOICES, resize_keyboard=True)
@@ -232,6 +242,38 @@ async def ask_photo_num(update: Update):
         parse_mode="Markdown"
     )
     return PHOTO_NUM
+
+async def ask_reason(update: Update):
+    await update.message.reply_text(
+        "마지막으로, 이 **[사진을 고른 이유]**나 작품에 담긴 사연을 간단히 적어주세요.",
+        reply_markup=BACK_KEYBOARD,
+        parse_mode="Markdown"
+    )
+    return REASON
+
+async def ask_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_data = context.user_data
+    team = user_data.get('team', '')
+    name = user_data.get('name', '')
+    raw_photo_num = user_data.get('photo_num', '')
+    reason = user_data.get('reason', '')
+
+    photo_list = parse_photo_numbers(raw_photo_num)
+    photo_summary = format_photo_summary(photo_list)
+
+    reply_markup = ReplyKeyboardMarkup(CONFIRM_CHOICES, resize_keyboard=True)
+    await update.message.reply_text(
+        "📋 **입력하신 신청 내역을 확인해 주세요.**\n\n"
+        f"• **팀:** {team}\n"
+        f"• **성함:** {name}\n"
+        f"• **신청 사진:** {photo_summary} *(총 {len(photo_list)}건)*\n"
+        f"• **고른 이유:** {reason}\n\n"
+        "내용이 맞으면 **`✅ 신청 완료하기`**를 눌러 주세요.\n"
+        "수정이 필요하면 아래 버튼으로 바로 고칠 수 있습니다.",
+        reply_markup=reply_markup,
+        parse_mode="Markdown"
+    )
+    return CONFIRM
 
 # --- 핸들러 함수 ---
 
@@ -298,30 +340,54 @@ async def input_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data['name'] = text
     return await ask_photo_num(update)
 
-# 3단계: 사진 번호 저장 후 -> 고른 이유 묻기
+# 3단계: 사진 번호 저장 후 -> 수정 모드면 최종 확인으로, 아니면 고른 이유 묻기
 async def input_photo_num(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text == BACK_BTN:
+        context.user_data['editing_field'] = None
         return await ask_name(update, context.user_data.get('team', ''))
 
     context.user_data['photo_num'] = text
-    await update.message.reply_text(
-        "마지막으로, 이 **[사진을 고른 이유]**나 작품에 담긴 사연을 간단히 적어주세요.",
-        reply_markup=BACK_KEYBOARD,
-        parse_mode="Markdown"
-    )
-    return REASON
+    if context.user_data.get('editing_field') == 'photo_num':
+        context.user_data['editing_field'] = None
+        return await ask_confirm(update, context)
 
-# 4단계: 이유 저장 후 -> 팀별 열 위치에 맞춰 구글 시트 저장 및 완료 메시지
+    return await ask_reason(update)
+
+# 4단계: 이유 저장 후 -> 최종 확인 화면으로 이동
 async def input_reason(update: Update, context: ContextTypes.DEFAULT_TYPE):
     reason = update.message.text.strip()
     if reason == BACK_BTN:
+        context.user_data['editing_field'] = None
         return await ask_photo_num(update)
+
+    context.user_data['reason'] = reason
+    context.user_data['editing_field'] = None
+    return await ask_confirm(update, context)
+
+# 5단계: 최종 확인 -> 완료 시 시트 저장, 수정 시 해당 항목 입력으로 복귀
+async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    choice = update.message.text.strip()
+
+    if choice == CONFIRM_BTN_PHOTO:
+        context.user_data['editing_field'] = 'photo_num'
+        return await ask_photo_num(update)
+
+    if choice == CONFIRM_BTN_REASON:
+        context.user_data['editing_field'] = 'reason'
+        return await ask_reason(update)
+
+    if choice == CONFIRM_BTN_CANCEL:
+        return await cancel(update, context)
+
+    if choice != CONFIRM_BTN_OK:
+        return await ask_confirm(update, context)
 
     user_data = context.user_data
     team = user_data.get('team')
     name = user_data.get('name')
     raw_photo_num = user_data.get('photo_num', "")
+    reason = user_data.get('reason', "")
     photo_list = parse_photo_numbers(raw_photo_num)
     photo_summary = format_photo_summary(photo_list)
 
@@ -345,6 +411,7 @@ async def input_reason(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
+    context.user_data.clear()
     return ConversationHandler.END
 
 # 취소 명령어
@@ -371,6 +438,7 @@ if __name__ == '__main__':
                 NAME: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_name)],
                 PHOTO_NUM: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_photo_num)],
                 REASON: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_reason)],
+                CONFIRM: [MessageHandler(filters.TEXT & (~filters.COMMAND), confirm_submission)],
             },
             fallbacks=[
                 CommandHandler('cancel', cancel),
