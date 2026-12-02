@@ -17,8 +17,8 @@ from google.oauth2.service_account import Credentials
 
 # 로깅 설정
 logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=logging.INFO
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
 )
 
 # 한국 표준시 (KST, UTC+9)
@@ -28,7 +28,14 @@ KST = timezone(timedelta(hours=9))
 TOKEN = os.environ.get("BOT_TOKEN")
 QR_ACCESS_CODE = "praise2026qr"  # 테스트 중 일반 /start로 바로 열고 싶으면 "" 로 비워두세요
 
+# 두 번째 집계 시트 이름
+SUMMARY_SHEET_NAME = "집계현황"
+
 # 2. 구글 인증 정보 및 시트 연동 설정
+spreadsheet = None
+sheet = None
+summary_sheet = None
+
 try:
     cred_json_str = os.environ.get("GOOGLE_CREDENTIALS_JSON")
     if cred_json_str:
@@ -37,7 +44,7 @@ try:
 
     scopes = [
         "https://www.googleapis.com/auth/spreadsheets",
-        "https://www.googleapis.com/auth/drive"
+        "https://www.googleapis.com/auth/drive",
     ]
     creds = Credentials.from_service_account_file("credentials.json", scopes=scopes)
     client = gspread.authorize(creds)
@@ -74,13 +81,26 @@ BACK_KEYBOARD = ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True)
 # 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE)
 # 블록 구성: [시작열: 신청시간, +1: 팀, +2: 이름, +3: 사진번호, +4: 사진 고른이유], 이후 1열 공백
 TEAM_START_COL = {
-    "주일찬양대": 1,   # A~E열 (F열 공백)
-    "관현악": 7,       # G~K열 (L열 공백)
-    "수정찬": 13,      # M~Q열 (R열 공백)
-    "수저찬": 19,      # S~W열 (X열 공백)
-    "찬양단": 25,      # Y~AC열 (AD열 공백)
-    "기타": 31,        # AE~AI열 (시트 열 AI 이상 확보 필요)
+    "주일찬양대": 1,  # A~E열 (F열 공백)
+    "관현악": 7,      # G~K열 (L열 공백)
+    "수정찬": 13,     # M~Q열 (R열 공백)
+    "수저찬": 19,     # S~W열 (X열 공백)
+    "찬양단": 25,     # Y~AC열 (AD열 공백)
+    "기타": 31,       # AE~AI열
 }
+
+# 주간 집계용 팀 목록 (표시명, 시트1 시간열, 시트1 팀명열)
+TEAM_SUMMARY_SPECS = [
+    ("주일찬양대", "A", "B"),
+    ("관현악", "G", "H"),
+    ("수정찬", "M", "N"),
+    ("수저찬", "S", "T"),
+    ("찬양단", "Y", "Z"),
+    ("기타 (작곡팀)", "AE", "AF"),
+    ("기타 (건반팀)", "AE", "AF"),
+    ("기타 (운영진)", "AE", "AF"),
+]
+
 
 def col_to_letter(col_num: int) -> str:
     """1 -> 'A', 26 -> 'Z', 27 -> 'AA' 변환"""
@@ -89,6 +109,163 @@ def col_to_letter(col_num: int) -> str:
         col_num, remainder = divmod(col_num - 1, 26)
         result = chr(65 + remainder) + result
     return result
+
+
+def get_or_create_summary_sheet(ss, raw_ws):
+    """
+    두 번째 시트('집계현황')를 생성하거나 가져온 뒤,
+    노란색 칸 집계 / 1~400번 사진 집계 / 주간 팀별 집계 / 신청자 목록 수식을 세팅합니다.
+    """
+    raw_title = raw_ws.title
+    try:
+        ws = ss.worksheet(SUMMARY_SHEET_NAME)
+    except gspread.WorksheetNotFound:
+        ws = ss.add_worksheet(title=SUMMARY_SHEET_NAME, rows=420, cols=15)
+
+    # 기존 수식과 충돌하지 않도록 필요한 열/행 크기 확보
+    if ws.row_count < 420:
+        ws.add_rows(420 - ws.row_count)
+    if ws.col_count < 15:
+        ws.add_cols(15 - ws.col_count)
+
+    # 6개 팀 블록 합산 범위 문자열
+    reason_cols = f"{raw_title}!E2:E, {raw_title}!K2:K, {raw_title}!Q2:Q, {raw_title}!W2:W, {raw_title}!AC2:AC, {raw_title}!AI2:AI"
+    name_union = f"{{{raw_title}!C2:C; {raw_title}!I2:I; {raw_title}!O2:O; {raw_title}!U2:U; {raw_title}!AA2:AA; {raw_title}!AG2:AG}}"
+    photo_union = f"{{{raw_title}!D2:D; {raw_title}!J2:J; {raw_title}!P2:P; {raw_title}!V2:V; {raw_title}!AB2:AB; {raw_title}!AH2:AH}}"
+
+    # 1. 왼쪽 표 (A~C열): 1~400번 사진번호별 신청 수량 및 신청자 목록
+    ws.update(
+        range_name="A1:C1",
+        values=[["사진번호", "신청수량", "신청자 목록"]],
+        value_input_option="USER_ENTERED",
+    )
+    ws.update(
+        range_name="A2",
+        values=[["=SEQUENCE(400, 1, 1, 1)"]],
+        value_input_option="USER_ENTERED",
+    )
+    ws.update(
+        range_name="B2",
+        values=[[
+            f"=ARRAYFORMULA(IF(A2:A401=\"\", \"\", "
+            f"COUNTIF({raw_title}!$D$2:$D, A2:A401) + "
+            f"COUNTIF({raw_title}!$J$2:$J, A2:A401) + "
+            f"COUNTIF({raw_title}!$P$2:$P, A2:A401) + "
+            f"COUNTIF({raw_title}!$V$2:$V, A2:A401) + "
+            f"COUNTIF({raw_title}!$AB$2:$AB, A2:A401) + "
+            f"COUNTIF({raw_title}!$AH$2:$AH, A2:A401)))"
+        ]],
+        value_input_option="USER_ENTERED",
+    )
+
+    # C2:C401에 사진별 신청자 목록(쉼표 구분) 수식 일괄 입력
+    c_formulas = [
+        [
+            f"=IFERROR(TEXTJOIN(\", \", TRUE, FILTER({name_union}, {photo_union}=A{r})), \"\")"
+        ]
+        for r in range(2, 402)
+    ]
+    ws.update(
+        range_name="C2:C401",
+        values=c_formulas,
+        value_input_option="USER_ENTERED",
+    )
+
+    # 2. 오른쪽 상단 (E1:H4): 주간 기간 설정 및 노란색 칸 기준 요약
+    today_str = datetime.now(KST).strftime("%Y-%m-%d")
+    week_ago_str = (datetime.now(KST) - timedelta(days=6)).strftime("%Y-%m-%d")
+
+    # E2, F2가 비어 있을 때만 기본 7일 기간 세팅 (관리자가 직접 바꾼 날짜는 유지)
+    existing_e2 = ws.acell("E2").value
+    existing_f2 = ws.acell("F2").value
+    start_date_val = existing_e2 if existing_e2 else week_ago_str
+    end_date_val = existing_f2 if existing_f2 else today_str
+
+    ws.update(
+        range_name="E1:H4",
+        values=[
+            ["주간 시작일", "주간 종료일", "노란칸 총 신청건수", "총 신청인원(중복제외)"],
+            [
+                start_date_val,
+                end_date_val,
+                f"=COUNTA({reason_cols})",
+                f"=COUNTA(UNIQUE(FILTER({name_union}, {name_union}<>\"\")))",
+            ],
+            ["팀명", "주간 신청 사진수", "전체 누적 사진수", "비고"],
+            ["", "", "", ""],
+        ],
+        value_input_option="USER_ENTERED",
+    )
+
+    # 3. 오른쪽 중단 (E4:H11): 팀별 주간 신청 사진 수 & 전체 누적 사진 수
+    team_rows = []
+    for idx, (team_label, time_col, team_col) in enumerate(TEAM_SUMMARY_SPECS, start=4):
+        if team_label.startswith("기타 ("):
+            weekly_formula = (
+                f"=COUNTIFS({raw_title}!${team_col}$2:${team_col}, \"{team_label}\", "
+                f"{raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
+                f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
+            )
+            total_formula = f"=COUNTIF({raw_title}!${team_col}$2:${team_col}, \"{team_label}\")"
+            note_val = "기타 세부팀"
+        else:
+            weekly_formula = (
+                f"=COUNTIFS({raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
+                f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
+            )
+            total_formula = f"=COUNTA({raw_title}!${time_col}$2:${time_col})"
+            note_val = ""
+
+        team_rows.append([team_label, weekly_formula, total_formula, note_val])
+
+    ws.update(
+        range_name=f"E4:H{3 + len(team_rows)}",
+        values=team_rows,
+        value_input_option="USER_ENTERED",
+    )
+
+    # 4. 오른쪽 하단 (E13): 전체 신청자 명단 (중복 제거)
+    ws.update(
+        range_name="E13:E14",
+        values=[
+            ["신청자 명단 (중복제외)"],
+            [f"=UNIQUE(FILTER({name_union}, {name_union}<>\"\"))"],
+        ],
+        value_input_option="USER_ENTERED",
+    )
+
+    # 헤더 강조 서식
+    ws.format(
+        "A1:C1",
+        {
+            "backgroundColor": {"red": 0.92, "green": 0.95, "blue": 1.0},
+            "textFormat": {"bold": True},
+        },
+    )
+    ws.format(
+        "E1:H1",
+        {
+            "backgroundColor": {"red": 1.0, "green": 0.96, "blue": 0.6},
+            "textFormat": {"bold": True},
+        },
+    )
+    ws.format(
+        "E3:H3",
+        {
+            "backgroundColor": {"red": 0.92, "green": 0.95, "blue": 1.0},
+            "textFormat": {"bold": True},
+        },
+    )
+    ws.format(
+        "E13:E13",
+        {
+            "backgroundColor": {"red": 0.92, "green": 0.95, "blue": 1.0},
+            "textFormat": {"bold": True},
+        },
+    )
+
+    return ws
+
 
 def append_team_submission(ws, team: str, name: str, photo_list: list, reason: str):
     """
@@ -118,7 +295,7 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
     ws.update(
         range_name=first_row_range,
         values=[[submitted_at, team, name, first_photo, reason]],
-        value_input_option="USER_ENTERED"
+        value_input_option="USER_ENTERED",
     )
 
     # 첫 번째 행 5개 필드(신청시간, 팀, 이름, 사진번호, 고른이유) 전체 노란색 배경 적용
@@ -128,9 +305,9 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
             "backgroundColor": {
                 "red": 1.0,
                 "green": 0.96,
-                "blue": 0.6
+                "blue": 0.6,
             }
-        }
+        },
     )
 
     # 2. 두 번째 사진 번호부터: 신청시간, 팀, 이름은 반복 기록하고 고른이유는 비움
@@ -140,8 +317,9 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
         ws.update(
             range_name=f"{start_letter}{next_row + 1}:{end_letter}{end_row}",
             values=extra_rows,
-            value_input_option="USER_ENTERED"
+            value_input_option="USER_ENTERED",
         )
+
 
 # 사진 번호 문자열을 분리해 리스트로 반환
 def parse_photo_numbers(raw_text: str):
@@ -185,6 +363,7 @@ def parse_photo_numbers(raw_text: str):
 
     return parsed if parsed else [raw_text.strip()]
 
+
 def format_photo_summary(photo_list: list) -> str:
     """
     완료/확인 안내용 사진 번호 요약 문자열 생성
@@ -200,6 +379,7 @@ def format_photo_summary(photo_list: list) -> str:
             items.append(f"{num}번")
     return ", ".join(items)
 
+
 # --- 단계별 질문 함수 (뒤로가기 / 수정 시 재사용) ---
 
 async def ask_team(update: Update):
@@ -210,9 +390,10 @@ async def ask_team(update: Update):
         "*(입력 도중 수정이 필요하면 하단의 **`⬅️ 뒤로가기`** 버튼을 눌러주세요.)*\n\n"
         "먼저 아래에서 소속 **[팀]**을 선택해 주세요!",
         reply_markup=reply_markup,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return TEAM
+
 
 async def ask_other_team(update: Update):
     reply_markup = ReplyKeyboardMarkup(OTHER_TEAM_CHOICES, resize_keyboard=True)
@@ -220,18 +401,20 @@ async def ask_other_team(update: Update):
         "선택하신 팀: *기타*\n\n"
         "구체적인 팀을 아래 버튼에서 선택해 주세요!",
         reply_markup=reply_markup,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return OTHER_TEAM
+
 
 async def ask_name(update: Update, team: str):
     await update.message.reply_text(
         f"선택하신 팀: *{team}*\n\n"
         "신청하시는 분의 **[성함]**을 입력해 주세요.",
         reply_markup=BACK_KEYBOARD,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return NAME
+
 
 async def ask_photo_num(update: Update):
     await update.message.reply_text(
@@ -239,24 +422,26 @@ async def ask_photo_num(update: Update):
         "• 여러 장 고를 때: `1, 2, 3` 또는 `1번부터 10번`\n"
         "• 같은 사진 여러 장: `100번 10장` (또는 `100*10`)",
         reply_markup=BACK_KEYBOARD,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return PHOTO_NUM
+
 
 async def ask_reason(update: Update):
     await update.message.reply_text(
         "마지막으로, 이 **[사진을 고른 이유]**나 작품에 담긴 사연을 간단히 적어주세요.",
         reply_markup=BACK_KEYBOARD,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return REASON
 
+
 async def ask_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_data = context.user_data
-    team = user_data.get('team', '')
-    name = user_data.get('name', '')
-    raw_photo_num = user_data.get('photo_num', '')
-    reason = user_data.get('reason', '')
+    team = user_data.get("team", "")
+    name = user_data.get("name", "")
+    raw_photo_num = user_data.get("photo_num", "")
+    reason = user_data.get("reason", "")
 
     photo_list = parse_photo_numbers(raw_photo_num)
     photo_summary = format_photo_summary(photo_list)
@@ -271,27 +456,27 @@ async def ask_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "내용이 맞으면 **`✅ 신청 완료하기`**를 눌러 주세요.\n"
         "수정이 필요하면 아래 버튼으로 바로 고칠 수 있습니다.",
         reply_markup=reply_markup,
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
     return CONFIRM
 
+
 # --- 핸들러 함수 ---
 
-# /start 명령어: QR 파라미터 검증 후 첫 번째 단계(팀 선택)로 진입
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if QR_ACCESS_CODE:
         args = context.args or []
         if not args or args[0] != QR_ACCESS_CODE:
             await update.message.reply_text(
                 "현장에 비치된 전용 QR 코드를 스캔해 접속해 주세요.",
-                reply_markup=ReplyKeyboardRemove()
+                reply_markup=ReplyKeyboardRemove(),
             )
             return ConversationHandler.END
 
     context.user_data.clear()
     return await ask_team(update)
 
-# 1단계: 팀 저장 후 -> '기타'면 세부 팀 버튼 표시, 아니면 바로 이름 묻기
+
 async def select_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
     team = update.message.text.strip()
     if team not in VALID_TEAMS:
@@ -299,18 +484,18 @@ async def select_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "하단 버튼에서 소속 **[팀]**을 선택해 주세요!",
             reply_markup=reply_markup,
-            parse_mode="Markdown"
+            parse_mode="Markdown",
         )
         return TEAM
 
-    context.user_data['base_team'] = team
+    context.user_data["base_team"] = team
     if team == "기타":
         return await ask_other_team(update)
 
-    context.user_data['team'] = team
+    context.user_data["team"] = team
     return await ask_name(update, team)
 
-# 1-1단계: '기타' 세부 팀 선택 후 -> 이름 묻기
+
 async def select_other_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text == BACK_BTN:
@@ -321,60 +506,60 @@ async def select_other_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "하단 버튼에서 *작곡팀*, *건반팀*, *운영진* 중 하나를 선택해 주세요!",
             reply_markup=reply_markup,
-            parse_mode="Markdown"
+            parse_mode="Markdown",
         )
         return OTHER_TEAM
 
     formatted_team = f"기타 ({text})"
-    context.user_data['team'] = formatted_team
+    context.user_data["team"] = formatted_team
     return await ask_name(update, formatted_team)
 
-# 2단계: 이름 저장 후 -> 사진 번호 묻기
+
 async def input_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text == BACK_BTN:
-        if context.user_data.get('base_team') == "기타":
+        if context.user_data.get("base_team") == "기타":
             return await ask_other_team(update)
         return await ask_team(update)
 
-    context.user_data['name'] = text
+    context.user_data["name"] = text
     return await ask_photo_num(update)
 
-# 3단계: 사진 번호 저장 후 -> 수정 모드면 최종 확인으로, 아니면 고른 이유 묻기
+
 async def input_photo_num(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text == BACK_BTN:
-        context.user_data['editing_field'] = None
-        return await ask_name(update, context.user_data.get('team', ''))
+        context.user_data["editing_field"] = None
+        return await ask_name(update, context.user_data.get("team", ""))
 
-    context.user_data['photo_num'] = text
-    if context.user_data.get('editing_field') == 'photo_num':
-        context.user_data['editing_field'] = None
+    context.user_data["photo_num"] = text
+    if context.user_data.get("editing_field") == "photo_num":
+        context.user_data["editing_field"] = None
         return await ask_confirm(update, context)
 
     return await ask_reason(update)
 
-# 4단계: 이유 저장 후 -> 최종 확인 화면으로 이동
+
 async def input_reason(update: Update, context: ContextTypes.DEFAULT_TYPE):
     reason = update.message.text.strip()
     if reason == BACK_BTN:
-        context.user_data['editing_field'] = None
+        context.user_data["editing_field"] = None
         return await ask_photo_num(update)
 
-    context.user_data['reason'] = reason
-    context.user_data['editing_field'] = None
+    context.user_data["reason"] = reason
+    context.user_data["editing_field"] = None
     return await ask_confirm(update, context)
 
-# 5단계: 최종 확인 -> 완료 시 시트 저장, 수정 시 해당 항목 입력으로 복귀
+
 async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE):
     choice = update.message.text.strip()
 
     if choice == CONFIRM_BTN_PHOTO:
-        context.user_data['editing_field'] = 'photo_num'
+        context.user_data["editing_field"] = "photo_num"
         return await ask_photo_num(update)
 
     if choice == CONFIRM_BTN_REASON:
-        context.user_data['editing_field'] = 'reason'
+        context.user_data["editing_field"] = "reason"
         return await ask_reason(update)
 
     if choice == CONFIRM_BTN_CANCEL:
@@ -384,10 +569,10 @@ async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return await ask_confirm(update, context)
 
     user_data = context.user_data
-    team = user_data.get('team')
-    name = user_data.get('name')
-    raw_photo_num = user_data.get('photo_num', "")
-    reason = user_data.get('reason', "")
+    team = user_data.get("team")
+    name = user_data.get("name")
+    raw_photo_num = user_data.get("photo_num", "")
+    reason = user_data.get("reason", "")
     photo_list = parse_photo_numbers(raw_photo_num)
     photo_summary = format_photo_summary(photo_list)
 
@@ -398,7 +583,7 @@ async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(
             f"⚠️ 시트 저장 중 문제가 발생했습니다.\n원인: `{e}`\n관리자에게 문의해 주세요.",
             reply_markup=ReplyKeyboardRemove(),
-            parse_mode="Markdown"
+            parse_mode="Markdown",
         )
         return ConversationHandler.END
 
@@ -408,30 +593,36 @@ async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"혹시 신청하신 사진 번호와 다르다면 현장 QR 코드를 다시 스캔해 재접속해 주세요.\n"
         f"소중한 참여 감사합니다. 🙏",
         reply_markup=ReplyKeyboardRemove(),
-        parse_mode="Markdown"
+        parse_mode="Markdown",
     )
 
     context.user_data.clear()
     return ConversationHandler.END
 
-# 취소 명령어
+
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.clear()
     await update.message.reply_text(
         "접수가 취소되었습니다. 다시 시작하려면 현장 QR 코드를 다시 스캔해 주세요.",
-        reply_markup=ReplyKeyboardRemove()
+        reply_markup=ReplyKeyboardRemove(),
     )
     return ConversationHandler.END
 
-if __name__ == '__main__':
+
+if __name__ == "__main__":
     try:
         if not TOKEN:
             raise ValueError("BOT_TOKEN 환경 변수가 설정되지 않았습니다.")
 
+        if spreadsheet is None or sheet is None:
+            raise ValueError("구글 시트 객체가 초기화되지 않았습니다.")
+
+        summary_sheet = get_or_create_summary_sheet(spreadsheet, sheet)
+
         application = ApplicationBuilder().token(TOKEN).build()
 
         conv_handler = ConversationHandler(
-            entry_points=[CommandHandler('start', start)],
+            entry_points=[CommandHandler("start", start)],
             states={
                 TEAM: [MessageHandler(filters.TEXT & (~filters.COMMAND), select_team)],
                 OTHER_TEAM: [MessageHandler(filters.TEXT & (~filters.COMMAND), select_other_team)],
@@ -441,14 +632,14 @@ if __name__ == '__main__':
                 CONFIRM: [MessageHandler(filters.TEXT & (~filters.COMMAND), confirm_submission)],
             },
             fallbacks=[
-                CommandHandler('cancel', cancel),
-                CommandHandler('start', start),
+                CommandHandler("cancel", cancel),
+                CommandHandler("start", start),
             ],
         )
 
         application.add_handler(conv_handler)
 
-        print("단계별 접수 봇이 성공적으로 실행되었습니다...")
+        print("단계별 접수 봇 및 집계현황 시트 동기화가 성공적으로 실행되었습니다...")
         application.run_polling()
     except Exception as e:
         print("🚨 봇 실행 중 치명적인 에러 발생:", e)
