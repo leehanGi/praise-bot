@@ -211,12 +211,13 @@ def get_or_create_summary_sheet(ss, raw_ws):
         value_input_option="USER_ENTERED",
     )
 
-    # 3. 오른쪽 중단 (E4:H11): 8개 팀별 주간 신청 사진 수 & 전체 누적 사진 수
+# 3. 오른쪽 중단 (E4:H11): 8개 팀별 주간 신청 사진 수 & 전체 누적 사진 수
     team_rows = []
     for team_label, time_col, _ in TEAM_SUMMARY_SPECS:
         weekly_formula = (
-            f"=COUNTIFS({raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
-            f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
+            f"=SUMPRODUCT(("
+            f"IFERROR(DATEVALUE(LEFT(TO_TEXT({raw_title}!${time_col}$2:${time_col}), 8)), 0)>=$E$2) * ("
+            f"IFERROR(DATEVALUE(LEFT(TO_TEXT({raw_title}!${time_col}$2:${time_col}), 8)), 0)<=$F$2))"
         )
         total_formula = f"=COUNTA({raw_title}!${time_col}$2:${time_col})"
         team_rows.append([team_label, weekly_formula, total_formula, ""])
