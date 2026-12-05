@@ -172,10 +172,11 @@ def get_or_create_summary_sheet(ss, raw_ws):
         value_input_option="USER_ENTERED",
     )
 
-    # C2:C401에 사진별 신청자 목록(쉼표 구분) 수식 일괄 입력
+# C2:C401에 사진별 신청자 목록(이름별 장수 요약) 수식 일괄 입력
     c_formulas = [
         [
-            f"=IFERROR(TEXTJOIN(\", \", TRUE, FILTER({name_union}, {photo_union}=A{r})), \"\")"
+            f"=IFERROR(LET(n, FILTER({name_union}, {photo_union}=A{r}), "
+            f"u, UNIQUE(n), TEXTJOIN(\", \", TRUE, MAP(u, LAMBDA(x, x & \"(\" & COUNTIF(n, x) & \")\")))), \"\")"
         ]
         for r in range(2, 402)
     ]
