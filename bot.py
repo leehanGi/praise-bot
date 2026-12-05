@@ -58,12 +58,18 @@ except Exception as e:
 # 대화 단계 정의 (팀 선택 -> 기타 세부팀 -> 이름 -> 사진 번호 -> 이유 -> 최종 확인)
 TEAM, OTHER_TEAM, NAME, PHOTO_NUM, REASON, CONFIRM = range(6)
 
-# 선택 가능한 팀 목록 및 '기타' 세부 팀 목록
-TEAM_CHOICES = [["주일찬양대", "관현악"], ["수정찬", "수저찬"], ["찬양단", "기타"]]
+# 선택 가능한 팀 목록 (총 4줄, 8칸 그리드: 마지막 줄 '기타' 단독 배치로 깔끔하게 정렬)
+TEAM_CHOICES = [
+    ["주일찬양대", "관현악"],
+    ["수정찬", "수저찬"],
+    ["찬양단", "건반팀/작곡"],
+    ["기타"],
+]
 VALID_TEAMS = {team for row in TEAM_CHOICES for team in row}
 
-OTHER_TEAM_CHOICES = [["작곡팀", "건반팀"], ["운영진", "⬅️ 뒤로가기"]]
-VALID_OTHER_TEAMS = {"작곡팀", "건반팀", "운영진"}
+# '기타' 선택 시 세부 팀 목록
+OTHER_TEAM_CHOICES = [["운영진", "⬅️ 뒤로가기"]]
+VALID_OTHER_TEAMS = {"운영진"}
 
 CONFIRM_BTN_OK = "✅ 신청 완료하기"
 CONFIRM_BTN_PHOTO = "✏️ 사진 번호 수정"
@@ -78,15 +84,16 @@ CONFIRM_CHOICES = [
 BACK_BTN = "⬅️ 뒤로가기"
 BACK_KEYBOARD = ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True)
 
-# 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE)
+# 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE, 37=AK)
 # 블록 구성: [시작열: 신청시간, +1: 팀, +2: 이름, +3: 사진번호, +4: 사진 고른이유], 이후 1열 공백
 TEAM_START_COL = {
-    "주일찬양대": 1,  # A~E열 (F열 공백)
-    "관현악": 7,      # G~K열 (L열 공백)
-    "수정찬": 13,     # M~Q열 (R열 공백)
-    "수저찬": 19,     # S~W열 (X열 공백)
-    "찬양단": 25,     # Y~AC열 (AD열 공백)
-    "기타": 31,       # AE~AI열
+    "주일찬양대": 1,    # A~E열 (F열 공백)
+    "관현악": 7,        # G~K열 (L열 공백)
+    "수정찬": 13,       # M~Q열 (R열 공백)
+    "수저찬": 19,       # S~W열 (X열 공백)
+    "찬양단": 25,       # Y~AC열 (AD열 공백)
+    "건반팀/작곡": 31,  # AE~AI열 (AJ열 공백)
+    "기타": 37,         # AK~AO열
 }
 
 # 주간 집계용 팀 목록 (표시명, 시트1 시간열, 시트1 팀명열)
@@ -96,9 +103,8 @@ TEAM_SUMMARY_SPECS = [
     ("수정찬", "M", "N"),
     ("수저찬", "S", "T"),
     ("찬양단", "Y", "Z"),
-    ("기타 (작곡팀)", "AE", "AF"),
-    ("기타 (건반팀)", "AE", "AF"),
-    ("기타 (운영진)", "AE", "AF"),
+    ("건반팀/작곡", "AE", "AF"),
+    ("기타 (운영진)", "AK", "AL"),
 ]
 
 
@@ -122,16 +128,24 @@ def get_or_create_summary_sheet(ss, raw_ws):
     except gspread.WorksheetNotFound:
         ws = ss.add_worksheet(title=SUMMARY_SHEET_NAME, rows=420, cols=15)
 
-    # 기존 수식과 충돌하지 않도록 필요한 열/행 크기 확보
     if ws.row_count < 420:
         ws.add_rows(420 - ws.row_count)
     if ws.col_count < 15:
         ws.add_cols(15 - ws.col_count)
 
-    # 6개 팀 블록 합산 범위 문자열
-    reason_cols = f"{raw_title}!E2:E, {raw_title}!K2:K, {raw_title}!Q2:Q, {raw_title}!W2:W, {raw_title}!AC2:AC, {raw_title}!AI2:AI"
-    name_union = f"{{{raw_title}!C2:C; {raw_title}!I2:I; {raw_title}!O2:O; {raw_title}!U2:U; {raw_title}!AA2:AA; {raw_title}!AG2:AG}}"
-    photo_union = f"{{{raw_title}!D2:D; {raw_title}!J2:J; {raw_title}!P2:P; {raw_title}!V2:V; {raw_title}!AB2:AB; {raw_title}!AH2:AH}}"
+    # 7개 팀 블록 합산 범위 문자열 (E, K, Q, W, AC, AI, AO열)
+    reason_cols = (
+        f"{raw_title}!E2:E, {raw_title}!K2:K, {raw_title}!Q2:Q, "
+        f"{raw_title}!W2:W, {raw_title}!AC2:AC, {raw_title}!AI2:AI, {raw_title}!AO2:AO"
+    )
+    name_union = (
+        f"{{{raw_title}!C2:C; {raw_title}!I2:I; {raw_title}!O2:O; "
+        f"{raw_title}!U2:U; {raw_title}!AA2:AA; {raw_title}!AG2:AG; {raw_title}!AM2:AM}}"
+    )
+    photo_union = (
+        f"{{{raw_title}!D2:D; {raw_title}!J2:J; {raw_title}!P2:P; "
+        f"{raw_title}!V2:V; {raw_title}!AB2:AB; {raw_title}!AH2:AH; {raw_title}!AN2:AN}}"
+    )
 
     # 1. 왼쪽 표 (A~C열): 1~400번 사진번호별 신청 수량 및 신청자 목록
     ws.update(
@@ -153,7 +167,8 @@ def get_or_create_summary_sheet(ss, raw_ws):
             f"COUNTIF({raw_title}!$P$2:$P, A2:A401) + "
             f"COUNTIF({raw_title}!$V$2:$V, A2:A401) + "
             f"COUNTIF({raw_title}!$AB$2:$AB, A2:A401) + "
-            f"COUNTIF({raw_title}!$AH$2:$AH, A2:A401)))"
+            f"COUNTIF({raw_title}!$AH$2:$AH, A2:A401) + "
+            f"COUNTIF({raw_title}!$AN$2:$AN, A2:A401)))"
         ]],
         value_input_option="USER_ENTERED",
     )
@@ -175,7 +190,6 @@ def get_or_create_summary_sheet(ss, raw_ws):
     today_str = datetime.now(KST).strftime("%Y-%m-%d")
     week_ago_str = (datetime.now(KST) - timedelta(days=6)).strftime("%Y-%m-%d")
 
-    # E2, F2가 비어 있을 때만 기본 7일 기간 세팅 (관리자가 직접 바꾼 날짜는 유지)
     existing_e2 = ws.acell("E2").value
     existing_f2 = ws.acell("F2").value
     start_date_val = existing_e2 if existing_e2 else week_ago_str
@@ -197,7 +211,7 @@ def get_or_create_summary_sheet(ss, raw_ws):
         value_input_option="USER_ENTERED",
     )
 
-    # 3. 오른쪽 중단 (E4:H11): 팀별 주간 신청 사진 수 & 전체 누적 사진 수
+    # 3. 오른쪽 중단 (E4:H10): 팀별 주간 신청 사진 수 & 전체 누적 사진 수
     team_rows = []
     for idx, (team_label, time_col, team_col) in enumerate(TEAM_SUMMARY_SPECS, start=4):
         if team_label.startswith("기타 ("):
@@ -281,7 +295,6 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
     max_len = max((len(col) for col in block_cols), default=1)
     next_row = max(max_len + 1, 2)
 
-    # 신청 시간 포맷: 26/12/01 + 줄바꿈 + 09:35 (24시 형식)
     submitted_at = datetime.now(KST).strftime("%y/%m/%d\n%H:%M")
 
     first_photo = photo_list[0]
@@ -291,14 +304,12 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
     end_letter = col_to_letter(start_col + 4)
     first_row_range = f"{start_letter}{next_row}:{end_letter}{next_row}"
 
-    # 1. 첫 번째 사진 행: 신청시간, 팀, 이름, 첫 사진번호, 고른이유 기록
     ws.update(
         range_name=first_row_range,
         values=[[submitted_at, team, name, first_photo, reason]],
         value_input_option="USER_ENTERED",
     )
 
-    # 첫 번째 행 5개 필드(신청시간, 팀, 이름, 사진번호, 고른이유) 전체 노란색 배경 적용
     ws.format(
         first_row_range,
         {
@@ -310,7 +321,6 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
         },
     )
 
-    # 2. 두 번째 사진 번호부터: 신청시간, 팀, 이름은 반복 기록하고 고른이유는 비움
     if rest_photos:
         extra_rows = [[submitted_at, team, name, p, ""] for p in rest_photos]
         end_row = next_row + len(rest_photos)
@@ -325,20 +335,22 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
 def parse_photo_numbers(raw_text: str):
     text = raw_text.strip()
 
-    # '1번부터 10번' 또는 '1부터 10' 형태를 '1-10'으로 미리 변환
+    # 1) '1번부터 10번' 또는 '1부터 10' -> '1-10'
     text = re.sub(r"(\d+)\s*번?\s*부터\s*(\d+)\s*번?", r"\1-\2", text)
 
-    # '100번 10장', '100 10장', '100(10장)', '100-10장' 형태를 '100*10'으로 미리 변환
+    # 2) '20번*3장', '20번*3', '20*3장' 등 번/장이 섞인 곱셈 표기 정규화 -> '20*3'
+    text = re.sub(r"(\d+)\s*번?\s*([*xX×])\s*(\d+)\s*장?", r"\1*\3", text)
+
+    # 3) '100번 10장', '100 10장', '100(10장)', '100-10장' -> '100*10'
     text = re.sub(r"(\d+)\s*(?:번|\(|-|\s)\s*(\d+)\s*장\)?", r"\1*\2", text)
 
-    # 뒤에 남은 단독 '번' 제거 (예: "1번, 2번" -> "1, 2")
+    # 4) 뒤에 남은 단독 '번' 제거 (예: "1번, 2번" -> "1, 2")
     text = re.sub(r"(\d+)\s*번", r"\1", text)
 
     parts = [p.strip() for p in re.split(r"[,\s/]+", text) if p.strip()]
     parsed = []
 
     for p in parts:
-        # 1) 동일 번호 반복 ('100*10', '100x10')
         repeat_match = re.fullmatch(r"(\d+)\s*[*xX×]\s*(\d+)", p)
         if repeat_match:
             photo_num = int(repeat_match.group(1))
@@ -347,7 +359,6 @@ def parse_photo_numbers(raw_text: str):
                 parsed.extend([photo_num] * count)
             continue
 
-        # 2) 연속 범위 ('1-10', '1~10')
         range_match = re.fullmatch(r"(\d+)\s*[-~～]\s*(\d+)", p)
         if range_match:
             start_num = int(range_match.group(1))
@@ -365,11 +376,6 @@ def parse_photo_numbers(raw_text: str):
 
 
 def format_photo_summary(photo_list: list) -> str:
-    """
-    완료/확인 안내용 사진 번호 요약 문자열 생성
-    예: [1, 2, 15] -> "1, 2, 15번"
-    예: [100, 100, 100] -> "100번(3장)"
-    """
     counts = Counter(photo_list)
     items = []
     for num, cnt in counts.items():
@@ -380,7 +386,7 @@ def format_photo_summary(photo_list: list) -> str:
     return ", ".join(items)
 
 
-# --- 단계별 질문 함수 (뒤로가기 / 수정 시 재사용) ---
+# --- 단계별 질문 함수 ---
 
 async def ask_team(update: Update):
     reply_markup = ReplyKeyboardMarkup(TEAM_CHOICES, resize_keyboard=True)
@@ -419,8 +425,10 @@ async def ask_name(update: Update, team: str):
 async def ask_photo_num(update: Update):
     await update.message.reply_text(
         "신청하실 **[사진 번호]**를 입력해 주세요.\n\n"
-        "• 여러 장 고를 때: `1, 2, 3` 또는 `1번부터 10번`\n"
-        "• 같은 사진 여러 장: `100번 10장` (또는 `100*10`)",
+        "• 1장씩 신청: `123, 55, 345`\n"
+        "• 연번 신청: `120~125` (120번부터 125번까지 각 1장)\n"
+        "• 여러 장 신청: `44*10, 20*3`\n"
+        "• 섞어서 신청: `123, 120~125, 20*3`",
         reply_markup=BACK_KEYBOARD,
         parse_mode="Markdown",
     )
@@ -504,7 +512,7 @@ async def select_other_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text not in VALID_OTHER_TEAMS:
         reply_markup = ReplyKeyboardMarkup(OTHER_TEAM_CHOICES, resize_keyboard=True)
         await update.message.reply_text(
-            "하단 버튼에서 *작곡팀*, *건반팀*, *운영진* 중 하나를 선택해 주세요!",
+            "하단 버튼에서 *운영진*을 선택하거나 뒤로가기를 눌러주세요!",
             reply_markup=reply_markup,
             parse_mode="Markdown",
         )
@@ -567,6 +575,12 @@ async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if choice != CONFIRM_BTN_OK:
         return await ask_confirm(update, context)
+
+    # 동시 접속 대기 시 사용자 불안 방지용 즉시 안내
+    await update.message.reply_text(
+        "⏳ 신청 내역을 기록하고 있습니다. 잠시만 기다려 주세요...",
+        reply_markup=ReplyKeyboardRemove(),
+    )
 
     user_data = context.user_data
     team = user_data.get("team")
