@@ -198,7 +198,7 @@ def get_or_create_summary_sheet(ss, raw_ws):
     ws.update(
         range_name="E1:H4",
         values=[
-            ["주간 시작일", "주간 종료일", "노란칸 총 신청건수", "총 신청인원(중복제외)"],
+            ["주간 시작일", "주간 종료일", "총 신청건수", "총 신청인원(중복제외)"],
             [
                 start_date_val,
                 end_date_val,
