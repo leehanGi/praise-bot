@@ -55,21 +55,17 @@ try:
 except Exception as e:
     print(f"🚨 구글 시트 연동 또는 인증 파일 에러 발생: {e}")
 
-# 대화 단계 정의 (팀 선택 -> 기타 세부팀 -> 이름 -> 사진 번호 -> 이유 -> 최종 확인)
-TEAM, OTHER_TEAM, NAME, PHOTO_NUM, REASON, CONFIRM = range(6)
+# 대화 단계 정의 (팀 선택 -> 이름 -> 사진 번호 -> 이유 -> 최종 확인)
+TEAM, NAME, PHOTO_NUM, REASON, CONFIRM = range(5)
 
-# 선택 가능한 팀 목록 (총 4줄, 8칸 그리드: 마지막 줄 '기타' 단독 배치로 깔끔하게 정렬)
+# 선택 가능한 8개 팀 목록 (2열 x 4줄 = 8칸)
 TEAM_CHOICES = [
     ["주일찬양대", "관현악"],
     ["수정찬", "수저찬"],
-    ["찬양단", "건반팀/작곡"],
-    ["기타"],
+    ["찬양단", "건반팀"],
+    ["작곡과", "운영진"],
 ]
 VALID_TEAMS = {team for row in TEAM_CHOICES for team in row}
-
-# '기타' 선택 시 세부 팀 목록
-OTHER_TEAM_CHOICES = [["운영진", "⬅️ 뒤로가기"]]
-VALID_OTHER_TEAMS = {"운영진"}
 
 CONFIRM_BTN_OK = "✅ 신청 완료하기"
 CONFIRM_BTN_PHOTO = "✏️ 사진 번호 수정"
@@ -84,16 +80,17 @@ CONFIRM_CHOICES = [
 BACK_BTN = "⬅️ 뒤로가기"
 BACK_KEYBOARD = ReplyKeyboardMarkup([[BACK_BTN]], resize_keyboard=True)
 
-# 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE, 37=AK)
+# 각 팀 블록의 시작 열 번호 (1=A, 7=G, 13=M, 19=S, 25=Y, 31=AE, 37=AK, 43=AQ)
 # 블록 구성: [시작열: 신청시간, +1: 팀, +2: 이름, +3: 사진번호, +4: 사진 고른이유], 이후 1열 공백
 TEAM_START_COL = {
-    "주일찬양대": 1,    # A~E열 (F열 공백)
-    "관현악": 7,        # G~K열 (L열 공백)
-    "수정찬": 13,       # M~Q열 (R열 공백)
-    "수저찬": 19,       # S~W열 (X열 공백)
-    "찬양단": 25,       # Y~AC열 (AD열 공백)
-    "건반팀/작곡": 31,  # AE~AI열 (AJ열 공백)
-    "기타": 37,         # AK~AO열
+    "주일찬양대": 1,   # A~E열 (F열 공백)
+    "관현악": 7,       # G~K열 (L열 공백)
+    "수정찬": 13,      # M~Q열 (R열 공백)
+    "수저찬": 19,      # S~W열 (X열 공백)
+    "찬양단": 25,      # Y~AC열 (AD열 공백)
+    "건반팀": 31,      # AE~AI열 (AJ열 공백)
+    "작곡과": 37,      # AK~AO열 (AP열 공백)
+    "운영진": 43,      # AQ~AU열
 }
 
 # 주간 집계용 팀 목록 (표시명, 시트1 시간열, 시트1 팀명열)
@@ -103,8 +100,9 @@ TEAM_SUMMARY_SPECS = [
     ("수정찬", "M", "N"),
     ("수저찬", "S", "T"),
     ("찬양단", "Y", "Z"),
-    ("건반팀/작곡", "AE", "AF"),
-    ("기타 (운영진)", "AK", "AL"),
+    ("건반팀", "AE", "AF"),
+    ("작곡과", "AK", "AL"),
+    ("운영진", "AQ", "AR"),
 ]
 
 
@@ -133,18 +131,18 @@ def get_or_create_summary_sheet(ss, raw_ws):
     if ws.col_count < 15:
         ws.add_cols(15 - ws.col_count)
 
-    # 7개 팀 블록 합산 범위 문자열 (E, K, Q, W, AC, AI, AO열)
+    # 8개 팀 블록 합산 범위 문자열 (E, K, Q, W, AC, AI, AO, AU열)
     reason_cols = (
-        f"{raw_title}!E2:E, {raw_title}!K2:K, {raw_title}!Q2:Q, "
-        f"{raw_title}!W2:W, {raw_title}!AC2:AC, {raw_title}!AI2:AI, {raw_title}!AO2:AO"
+        f"{raw_title}!E2:E, {raw_title}!K2:K, {raw_title}!Q2:Q, {raw_title}!W2:W, "
+        f"{raw_title}!AC2:AC, {raw_title}!AI2:AI, {raw_title}!AO2:AO, {raw_title}!AU2:AU"
     )
     name_union = (
-        f"{{{raw_title}!C2:C; {raw_title}!I2:I; {raw_title}!O2:O; "
-        f"{raw_title}!U2:U; {raw_title}!AA2:AA; {raw_title}!AG2:AG; {raw_title}!AM2:AM}}"
+        f"{{{raw_title}!C2:C; {raw_title}!I2:I; {raw_title}!O2:O; {raw_title}!U2:U; "
+        f"{raw_title}!AA2:AA; {raw_title}!AG2:AG; {raw_title}!AM2:AM; {raw_title}!AS2:AS}}"
     )
     photo_union = (
-        f"{{{raw_title}!D2:D; {raw_title}!J2:J; {raw_title}!P2:P; "
-        f"{raw_title}!V2:V; {raw_title}!AB2:AB; {raw_title}!AH2:AH; {raw_title}!AN2:AN}}"
+        f"{{{raw_title}!D2:D; {raw_title}!J2:J; {raw_title}!P2:P; {raw_title}!V2:V; "
+        f"{raw_title}!AB2:AB; {raw_title}!AH2:AH; {raw_title}!AN2:AN; {raw_title}!AT2:AT}}"
     )
 
     # 1. 왼쪽 표 (A~C열): 1~400번 사진번호별 신청 수량 및 신청자 목록
@@ -168,7 +166,8 @@ def get_or_create_summary_sheet(ss, raw_ws):
             f"COUNTIF({raw_title}!$V$2:$V, A2:A401) + "
             f"COUNTIF({raw_title}!$AB$2:$AB, A2:A401) + "
             f"COUNTIF({raw_title}!$AH$2:$AH, A2:A401) + "
-            f"COUNTIF({raw_title}!$AN$2:$AN, A2:A401)))"
+            f"COUNTIF({raw_title}!$AN$2:$AN, A2:A401) + "
+            f"COUNTIF({raw_title}!$AT$2:$AT, A2:A401)))"
         ]],
         value_input_option="USER_ENTERED",
     )
@@ -211,26 +210,15 @@ def get_or_create_summary_sheet(ss, raw_ws):
         value_input_option="USER_ENTERED",
     )
 
-    # 3. 오른쪽 중단 (E4:H10): 팀별 주간 신청 사진 수 & 전체 누적 사진 수
+    # 3. 오른쪽 중단 (E4:H11): 8개 팀별 주간 신청 사진 수 & 전체 누적 사진 수
     team_rows = []
-    for idx, (team_label, time_col, team_col) in enumerate(TEAM_SUMMARY_SPECS, start=4):
-        if team_label.startswith("기타 ("):
-            weekly_formula = (
-                f"=COUNTIFS({raw_title}!${team_col}$2:${team_col}, \"{team_label}\", "
-                f"{raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
-                f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
-            )
-            total_formula = f"=COUNTIF({raw_title}!${team_col}$2:${team_col}, \"{team_label}\")"
-            note_val = "기타 세부팀"
-        else:
-            weekly_formula = (
-                f"=COUNTIFS({raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
-                f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
-            )
-            total_formula = f"=COUNTA({raw_title}!${time_col}$2:${time_col})"
-            note_val = ""
-
-        team_rows.append([team_label, weekly_formula, total_formula, note_val])
+    for team_label, time_col, _ in TEAM_SUMMARY_SPECS:
+        weekly_formula = (
+            f"=COUNTIFS({raw_title}!${time_col}$2:${time_col}, \">=\"&$E$2, "
+            f"{raw_title}!${time_col}$2:${time_col}, \"<\"&($F$2+1))"
+        )
+        total_formula = f"=COUNTA({raw_title}!${time_col}$2:${time_col})"
+        team_rows.append([team_label, weekly_formula, total_formula, ""])
 
     ws.update(
         range_name=f"E4:H{3 + len(team_rows)}",
@@ -238,9 +226,9 @@ def get_or_create_summary_sheet(ss, raw_ws):
         value_input_option="USER_ENTERED",
     )
 
-    # 4. 오른쪽 하단 (E13): 전체 신청자 명단 (중복 제거)
+    # 4. 오른쪽 하단 (E14): 전체 신청자 명단 (중복 제거) - 8팀 표 아래로 1칸 내림
     ws.update(
-        range_name="E13:E14",
+        range_name="E14:E15",
         values=[
             ["신청자 명단 (중복제외)"],
             [f"=UNIQUE(FILTER({name_union}, {name_union}<>\"\"))"],
@@ -271,7 +259,7 @@ def get_or_create_summary_sheet(ss, raw_ws):
         },
     )
     ws.format(
-        "E13:E13",
+        "E14:E14",
         {
             "backgroundColor": {"red": 0.92, "green": 0.95, "blue": 1.0},
             "textFormat": {"bold": True},
@@ -287,7 +275,7 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
     - 첫 행: [신청시간, 팀, 이름, 첫 사진번호, 고른이유] 기록 + 5개 칸 전체 연한 노란색 강조
     - 이후 사진 행: [신청시간, 팀, 이름, 다음 사진번호, ""] 형태로 세로 추가
     """
-    start_col = TEAM_START_COL["기타"] if team.startswith("기타") else TEAM_START_COL.get(team)
+    start_col = TEAM_START_COL.get(team)
     if not start_col:
         raise ValueError(f"등록되지 않은 팀입니다: {team}")
 
@@ -331,7 +319,6 @@ def append_team_submission(ws, team: str, name: str, photo_list: list, reason: s
         )
 
 
-# 사진 번호 문자열을 분리해 리스트로 반환
 def parse_photo_numbers(raw_text: str):
     text = raw_text.strip()
 
@@ -399,17 +386,6 @@ async def ask_team(update: Update):
         parse_mode="Markdown",
     )
     return TEAM
-
-
-async def ask_other_team(update: Update):
-    reply_markup = ReplyKeyboardMarkup(OTHER_TEAM_CHOICES, resize_keyboard=True)
-    await update.message.reply_text(
-        "선택하신 팀: *기타*\n\n"
-        "구체적인 팀을 아래 버튼에서 선택해 주세요!",
-        reply_markup=reply_markup,
-        parse_mode="Markdown",
-    )
-    return OTHER_TEAM
 
 
 async def ask_name(update: Update, team: str):
@@ -496,38 +472,13 @@ async def select_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return TEAM
 
-    context.user_data["base_team"] = team
-    if team == "기타":
-        return await ask_other_team(update)
-
     context.user_data["team"] = team
     return await ask_name(update, team)
-
-
-async def select_other_team(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text = update.message.text.strip()
-    if text == BACK_BTN:
-        return await ask_team(update)
-
-    if text not in VALID_OTHER_TEAMS:
-        reply_markup = ReplyKeyboardMarkup(OTHER_TEAM_CHOICES, resize_keyboard=True)
-        await update.message.reply_text(
-            "하단 버튼에서 *운영진*을 선택하거나 뒤로가기를 눌러주세요!",
-            reply_markup=reply_markup,
-            parse_mode="Markdown",
-        )
-        return OTHER_TEAM
-
-    formatted_team = f"기타 ({text})"
-    context.user_data["team"] = formatted_team
-    return await ask_name(update, formatted_team)
 
 
 async def input_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip()
     if text == BACK_BTN:
-        if context.user_data.get("base_team") == "기타":
-            return await ask_other_team(update)
         return await ask_team(update)
 
     context.user_data["name"] = text
@@ -576,7 +527,6 @@ async def confirm_submission(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if choice != CONFIRM_BTN_OK:
         return await ask_confirm(update, context)
 
-    # 동시 접속 대기 시 사용자 불안 방지용 즉시 안내
     await update.message.reply_text(
         "⏳ 신청 내역을 기록하고 있습니다. 잠시만 기다려 주세요...",
         reply_markup=ReplyKeyboardRemove(),
@@ -639,7 +589,6 @@ if __name__ == "__main__":
             entry_points=[CommandHandler("start", start)],
             states={
                 TEAM: [MessageHandler(filters.TEXT & (~filters.COMMAND), select_team)],
-                OTHER_TEAM: [MessageHandler(filters.TEXT & (~filters.COMMAND), select_other_team)],
                 NAME: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_name)],
                 PHOTO_NUM: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_photo_num)],
                 REASON: [MessageHandler(filters.TEXT & (~filters.COMMAND), input_reason)],
